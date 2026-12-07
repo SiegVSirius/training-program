@@ -20,6 +20,12 @@ python -m http.server 5178 --directory docs
 
 Then go to http://localhost:5178.
 
+## Cross-device sync (Cloudflare only)
+
+The Worker in `src/worker.js` exposes a small API (`/api/ping`, `/api/state`) backed by a SQLite Durable Object, so Jeremy records workouts on his phone and someone else can follow them read-only. It needs two secrets on the Worker: `WRITE_KEY` (recording device) and `READ_KEY` (follow-only devices). In the app: Perfil → Sincronización entre dispositivos.
+
+Local test: create `.dev.vars` (git-ignored) with `WRITE_KEY=...` and `READ_KEY=...`, then run `npx wrangler dev`.
+
 ## Deploy
 
 - **Cloudflare Workers:** `wrangler.jsonc` serves `docs/` as static assets. With the repo connected in Cloudflare (Workers Builds), every push to `main` deploys. Manual deploy: `npx wrangler deploy`.

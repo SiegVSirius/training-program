@@ -527,6 +527,17 @@ const DEF=()=>({v:1,savedAt:0,profile:{name:'Jeremy',age:'',weight:'',height:'',
 const norm=s=>{const d=DEF();if(!s||s.v!==1)return d;return {...d,...s,profile:{...d.profile,...(s.profile||{})},sessions:s.sessions||{}};};
 function lsGet(){if(!LS_OK)return null;try{const s=localStorage.getItem(LS);return s?JSON.parse(s):null;}catch(e){return null;}}
 function lsSet(v){if(!LS_OK)return;try{localStorage.setItem(LS,JSON.stringify(v));}catch(e){}}
+/* cross-device sync through the Cloudflare Worker API (/api/*); not used inside Claude */
+const IN_CLAUDE=!!(window.claude&&typeof window.claude.use==='function');
+const SYNC_LS='jeremy-sync-v1';
+function syncGet(){try{const s=JSON.parse(localStorage.getItem(SYNC_LS)||'null');if(s&&s.key&&(s.mode==='write'||s.mode==='read'))return s;}catch(e){}return {mode:'off',key:''};}
+function syncSet(v){try{if(v.mode==='off')localStorage.removeItem(SYNC_LS);else localStorage.setItem(SYNC_LS,JSON.stringify(v));}catch(e){}}
+async function apiCall(path,key,body){
+  const r=await fetch('/api/'+path,{method:body?'PUT':'GET',cache:'no-store',headers:body?{'Authorization':'Bearer '+key,'Content-Type':'application/json'}:{'Authorization':'Bearer '+key},body:body?JSON.stringify(body):undefined});
+  let data=null;try{data=await r.json();}catch(e){}
+  return {status:r.status,data};
+}
+const hhmm=t=>new Date(t).toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'});
 
 /* ---------- stats ---------- */
 function computeStats(prog,sessions){
@@ -1005,7 +1016,35 @@ function csvOf(prog,st){
   return '﻿'+[head,...rows].map(r=>r.map(q).join(';')).join('\r\n');
 }
 
-function Profile({st,update,prog,store,toast}){
+function SyncCard({sync,sstat,onConnect,onDisconnect,onSyncNow}){
+  const [mode,setMode]=useState('write');
+  const [key,setKey]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [err,setErr]=useState('');
+  if(IN_CLAUDE)return null;
+  const submit=async e=>{e.preventDefault();if(!key.trim()){setErr('Escribe la clave.');return;}setBusy(true);setErr('');const r=await onConnect(mode,key.trim());setBusy(false);if(r)setErr(r);else setKey('');};
+  const stTxt={ok:'Conectado',offline:'Sin conexión: los cambios se enviarán al volver la conexión',auth:'Clave no válida: desconecta y vuelve a conectar',error:'Error al sincronizar; se reintentará',idle:'Conectando…'}[sstat.state];
+  const MODES=[['write','Registrar','Móvil de Jeremy: guarda sus entrenamientos en la nube. Usa la clave de escritura.'],['read','Seguimiento','Otro dispositivo: ve su progreso en solo lectura. Usa la clave de lectura.']];
+  return html`<section className="card span2" style=${{display:'grid',gap:12,alignContent:'start'}}>
+    <h2>Sincronización entre dispositivos</h2>
+    <p className="small mut">Jeremy registra en su móvil y el progreso se puede seguir desde otro dispositivo. Funciona en el sitio publicado en Cloudflare.</p>
+    ${sync.mode!=='off'?html`<div style=${{display:'grid',gap:10}}>
+        <p>Este dispositivo: <b>${sync.mode==='write'?'Registrar (escritura)':'Seguimiento (solo lectura)'}</b></p>
+        <p className="small row" style=${{gap:8,flexWrap:'nowrap'}}><span className=${'dot'+(sstat.state==='ok'?' on':'')}></span>${stTxt}${sstat.at?' · última sincronización a las '+hhmm(sstat.at):''}</p>
+        <div className="row"><button className="btn ghost" onClick=${onSyncNow}><${Icon} n="reset" s=${18}/>Sincronizar ahora</button><button className="btn ghost" onClick=${onDisconnect}>Desconectar este dispositivo</button></div>
+      </div>`
+    :html`<form onSubmit=${submit} style=${{display:'grid',gap:12}}>
+        <div className="field"><span className="lb" id="sm-l">Uso de este dispositivo</span>
+          <div className="seg-ctl" role="group" aria-labelledby="sm-l">${MODES.map(([k,n])=>html`<button type="button" key=${k} aria-pressed=${mode===k} onClick=${()=>setMode(k)}>${n}</button>`)}</div>
+          <span className="tiny mut">${MODES.find(m=>m[0]===mode)[2]}</span></div>
+        <div className="field"><label htmlFor="sync-key">Clave</label><input id="sync-key" type="password" autoComplete="off" spellCheck="false" value=${key} onChange=${e=>setKey(e.target.value)}/></div>
+        ${err&&html`<p className="note" role="alert">${err}</p>`}
+        <p className="tiny mut">Al conectar, si ya hay datos en la nube, sustituyen a los de este dispositivo (se guarda una copia de seguridad local).</p>
+        <div><button className="btn" type="submit" disabled=${busy}>${busy?'Conectando…':'Conectar'}</button></div>
+      </form>`}
+  </section>`;
+}
+function Profile({st,update,prog,store,toast,sync,sstat,onConnect,onDisconnect,onSyncNow}){
   const p=st.profile;const set=(k,v)=>update(s=>{s.profile[k]=v;});
   const [dl,setDl]=useState(null);const [conf,setConf]=useState(false);const [csvText,setCsvText]=useState('');
   useEffect(()=>{let alive=true;const c=window.claude;if(c&&typeof c.use==='function'){c.use('downloads').then(x=>{if(alive)setDl(x||false);}).catch(()=>alive&&setDl(false));}else setDl('local');return()=>{alive=false;};},[]);
@@ -1013,7 +1052,7 @@ function Profile({st,update,prog,store,toast}){
     if(dl==='local'){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));a.download=name;document.body.appendChild(a);a.click();a.remove();toast('CSV descargado');return;}
     try{await dl.save({filename:name,data:csv});toast('CSV guardado');}catch(e){toast(e&&e.code==='declined'?'Descarga cancelada':'No se pudo descargar; usa Copiar CSV');}};
   const copy=async()=>{const csv=csvOf(prog,st).replace('﻿','');try{await navigator.clipboard.writeText(csv);toast('CSV copiado al portapapeles');setCsvText('');}catch(e){setCsvText(csv);toast('Selecciona el texto y cópialo');}};
-  const storeTxt={cloud:'Guardado en tu cuenta de Claude: lo verás en cualquier dispositivo.',local:'Guardado en este navegador.',none:'Este navegador no permite guardar: exporta el CSV para conservar tus datos.'}[store];
+  const storeTxt=sync.mode==='write'?'Guardado en este navegador y en la nube (sincronización activa).':sync.mode==='read'?'Copia de los datos de Jeremy, solo lectura.':{cloud:'Guardado en tu cuenta de Claude: lo verás en cualquier dispositivo.',local:'Guardado en este navegador.',none:'Este navegador no permite guardar: exporta el CSV para conservar tus datos.'}[store];
   return html`<div className="page">
     <div><h1>Perfil</h1><p className="mut">Ajustes del programa y de tus datos.</p></div>
     <div className="grid2">
@@ -1050,11 +1089,12 @@ function Profile({st,update,prog,store,toast}){
           <button className=${dl?'btn ghost':'btn'} onClick=${copy}><${Icon} n="copy" s=${18}/>Copiar CSV</button>
         </div>
         ${csvText&&html`<div className="field"><label htmlFor="csv-t">CSV (selecciónalo y cópialo)</label><textarea id="csv-t" readOnly value=${csvText} rows="6" onFocus=${e=>e.target.select()}></textarea></div>`}
-        <div style=${{borderTop:'1px solid var(--line)',paddingTop:12}}>
+        <div style=${{borderTop:'1px solid var(--line)',paddingTop:12,display:sync.mode==='read'?'none':'block'}}>
           ${conf?html`<div style=${{display:'grid',gap:10}}><p className="small">Se borrarán todas las sesiones, test y notas. Esta acción no se puede deshacer.</p><div className="row"><button className="btn line" onClick=${()=>{update(s=>{s.sessions={};});setConf(false);toast('Datos borrados');}}>Sí, borrar todo</button><button className="btn ghost" onClick=${()=>setConf(false)}>Cancelar</button></div></div>`
           :html`<button className="btn ghost" onClick=${()=>setConf(true)}><${Icon} n="reset" s=${18}/>Borrar todos los registros</button>`}
         </div>
       </section>
+      <${SyncCard} sync=${sync} sstat=${sstat} onConnect=${onConnect} onDisconnect=${onDisconnect} onSyncNow=${onSyncNow}/>
     </div>
   </div>`;
 }
@@ -1072,17 +1112,61 @@ function App(){
   const [exSheet,setExSheet]=useState(null);
   const [store,setStore]=useState(LS_OK?'local':'none');
   const [msg,setMsg]=useState('');
+  const [sync,setSync]=useState(()=>IN_CLAUDE?{mode:'off',key:''}:syncGet());
+  const [sstat,setSstat]=useState({state:'idle',at:0});
   const stRef=useRef(st);stRef.current=st;
+  const syncRef=useRef(sync);syncRef.current=sync;
   const dbDoc=useRef(null),writing=useRef(false),pending=useRef(false),tmr=useRef(null),skip=useRef(false);
+  const pushing=useRef(false),pendingPush=useRef(false),ptmr=useRef(null);
   FX.sound=st.profile.sound;FX.vib=st.profile.vibrate;
   const prog=useMemo(()=>buildProgram(st.profile.restAdj||0),[st.profile.restAdj]);
   const stats=useMemo(()=>computeStats(prog,st.sessions),[prog,st.sessions]);
   const toast=useCallback(t=>{setMsg(t);clearTimeout(toast.t);toast.t=setTimeout(()=>setMsg(''),2600);},[]);
-  const update=useCallback(fn=>setSt(prev=>{const next=JSON.parse(JSON.stringify(prev));fn(next);next.savedAt=Date.now();return next;}),[]);
+  const readOnly=()=>{if(syncRef.current.mode==='read'){toast('Modo seguimiento: solo lectura');return true;}return false;};
+  const update=useCallback(fn=>{if(syncRef.current.mode==='read'){toast('Modo seguimiento: solo lectura');return;}setSt(prev=>{const next=JSON.parse(JSON.stringify(prev));fn(next);next.savedAt=Date.now();return next;});},[toast]);
+  const adopt=s=>{skip.current=true;setSt(s);};
+  const pull=async force=>{const c=syncRef.current;if(c.mode==='off')return;
+    try{const {status,data}=await apiCall('state',c.key);
+      if(status===401||status===403){setSstat({state:'auth',at:0});return;}
+      if(status!==200||!data){setSstat(s=>({...s,state:'error'}));return;}
+      const remoteAt=data.savedAt||0,localAt=stRef.current.savedAt||0;
+      if(typeof data.json==='string'&&(force||remoteAt>localAt)){try{adopt(norm(JSON.parse(data.json)));}catch(e){}}
+      else if(!data.json&&force&&c.mode==='read')adopt(DEF());
+      else if(c.mode==='write'&&localAt>remoteAt)push();
+      setSstat({state:'ok',at:Date.now()});
+    }catch(e){setSstat(s=>({...s,state:'offline'}));}};
+  const push=async()=>{const c=syncRef.current;if(c.mode!=='write')return;if(pushing.current){pendingPush.current=true;return;}pushing.current=true;
+    try{const cur=stRef.current;const {status,data}=await apiCall('state',c.key,{json:JSON.stringify(cur),savedAt:cur.savedAt||0});
+      if(status===200)setSstat({state:'ok',at:Date.now()});
+      else if(status===409&&data&&typeof data.json==='string'){try{adopt(norm(JSON.parse(data.json)));}catch(e){}setSstat({state:'ok',at:Date.now()});}
+      else if(status===401||status===403)setSstat({state:'auth',at:0});
+      else setSstat(s=>({...s,state:'error'}));
+    }catch(e){setSstat(s=>({...s,state:'offline'}));}
+    pushing.current=false;if(pendingPush.current){pendingPush.current=false;push();}};
+  const connect=async(mode,key)=>{let r;
+    try{r=await apiCall('ping',key);}catch(e){return 'No se pudo conectar. Esta función solo funciona en el sitio publicado en Cloudflare.';}
+    if(r.status===401)return 'Clave incorrecta.';
+    if(r.status===503)return 'Faltan las claves WRITE_KEY y READ_KEY en la configuración de Cloudflare.';
+    if(r.status!==200||!r.data||!r.data.role)return 'Esta función solo funciona en el sitio publicado en Cloudflare.';
+    if(mode==='write'&&r.data.role!=='write')return 'Esta clave es de solo lectura. Para registrar usa la clave de escritura.';
+    try{localStorage.setItem(LS+'-backup',JSON.stringify(stRef.current));}catch(e){}
+    const cfg={mode,key};syncSet(cfg);syncRef.current=cfg;setSync(cfg);setSstat({state:'idle',at:0});
+    await pull(true);
+    toast(mode==='write'?'Dispositivo conectado: los registros se guardan en la nube':'Siguiendo el progreso de Jeremy');return null;};
+  const disconnect=()=>{const cfg={mode:'off',key:''};syncSet(cfg);syncRef.current=cfg;setSync(cfg);setSstat({state:'idle',at:0});toast('Sincronización desactivada en este dispositivo');};
+  const syncNow=()=>{syncRef.current.mode==='write'?pull(false).then(()=>push()):pull(false);};
   const flush=async()=>{const ref=dbDoc.current;if(!ref)return;if(writing.current){pending.current=true;return;}writing.current=true;
     try{const cur=stRef.current;await ref.set({json:JSON.stringify(cur),savedAt:cur.savedAt});setStore('cloud');}catch(e){if(e&&(e.code==='revoked'||e.code==='not_granted'||e.code==='invalid_argument')){dbDoc.current=null;setStore(LS_OK?'local':'none');}}
     writing.current=false;if(pending.current){pending.current=false;flush();}};
-  useEffect(()=>{if(!st.savedAt)return;lsSet(st);if(skip.current){skip.current=false;return;}if(dbDoc.current){clearTimeout(tmr.current);tmr.current=setTimeout(flush,1200);}},[st]);
+  useEffect(()=>{if(skip.current){skip.current=false;lsSet(st);return;}if(!st.savedAt)return;lsSet(st);
+    if(dbDoc.current){clearTimeout(tmr.current);tmr.current=setTimeout(flush,1200);}
+    if(syncRef.current.mode==='write'){clearTimeout(ptmr.current);ptmr.current=setTimeout(push,1200);}},[st]);
+  useEffect(()=>{if(sync.mode==='off'||IN_CLAUDE)return;pull(false);
+    const vis=()=>{if(document.visibilityState==='visible')pull(false);};
+    const on=()=>{syncRef.current.mode==='write'?push():pull(false);};
+    document.addEventListener('visibilitychange',vis);addEventListener('online',on);
+    const id=sync.mode==='read'?setInterval(()=>pull(false),60000):null;
+    return()=>{document.removeEventListener('visibilitychange',vis);removeEventListener('online',on);if(id)clearInterval(id);};},[sync.mode,sync.key]);
   useEffect(()=>{let alive=true;(async()=>{const c=window.claude;if(!c||typeof c.use!=='function')return;
     try{const [db,user]=await Promise.all([c.use('db'),c.use('user')]);if(!alive||!db||!user)return;const uid=await user.id();if(!alive||!uid)return;
       const ref=db.doc('data/users/'+uid+'/state');const snap=await ref.get();if(!alive)return;dbDoc.current=ref;
@@ -1095,9 +1179,9 @@ function App(){
   const go=(r,d)=>{if(d)setDay(d);if(location.hash!=='#'+r)location.hash=r;else setRoute(r);};
   const toggleSet=(d,key,v)=>update(s=>{const x=s.sessions[d]||(s.sessions[d]={});x.done=x.done||{};if(v)x.done[key]=true;else delete x.done[key];});
   const setTest=(d,k,v)=>update(s=>{const x=s.sessions[d]||(s.sessions[d]={});x.tests=x.tests||{};if(v==null)delete x.tests[k];else x.tests[k]=v;});
-  const startDay=d=>{setDay(d);setPlayer(d);};
-  const openFinish=(d,preset)=>setFinish({d,preset:preset||{}});
-  const clearDay=d=>{update(s=>{delete s.sessions[d];});toast('Registro del día '+d+' borrado');};
+  const startDay=d=>{if(readOnly())return;setDay(d);setPlayer(d);};
+  const openFinish=(d,preset)=>{if(readOnly())return;setFinish({d,preset:preset||{}});};
+  const clearDay=d=>{if(readOnly())return;update(s=>{delete s.sessions[d];});toast('Registro del día '+d+' borrado');};
   const onExit=r=>{const d=player;setPlayer(null);
     if(r.secs>1)update(s=>{const x=s.sessions[d]||(s.sessions[d]={});x.secs=Math.round((x.secs||0)+r.secs);});
     if(r.end==='done')setFinish({d,preset:{status:'completed'}});
@@ -1114,15 +1198,20 @@ function App(){
     entrenamiento:html`<${Training} prog=${prog} st=${st} day=${day} setDay=${setDay} toggleSet=${toggleSet} startDay=${startDay} openFinish=${openFinish} clearDay=${clearDay} openEx=${(e,it)=>setExSheet({e,it})}/>`,
     calendario:html`<${Calendar} prog=${prog} st=${st} today=${today} go=${go} openFinish=${openFinish}/>`,
     evolucion:html`<${Evolution} prog=${prog} st=${st} stats=${stats} openFinish=${openFinish}/>`,
-    perfil:html`<${Profile} st=${st} update=${update} prog=${prog} store=${store} toast=${toast}/>`
+    perfil:html`<${Profile} st=${st} update=${update} prog=${prog} store=${store} toast=${toast} sync=${sync} sstat=${sstat} onConnect=${connect} onDisconnect=${disconnect} onSyncNow=${syncNow}/>`
   };
+  const SYNC_T={ok:'Sincronizado',offline:'Sin conexión',auth:'Clave no válida',error:'Error de sincronización',idle:'Conectando…'};
+  const ind=sync.mode==='read'?[sstat.state==='ok'?'Seguimiento':SYNC_T[sstat.state],sstat.state==='ok']:sync.mode==='write'?[SYNC_T[sstat.state],sstat.state==='ok']:store==='cloud'?['Sincronizado',true]:store==='local'?['Guardado local',false]:['Sin guardado',false];
   return html`<div>
     <div className="app" aria-hidden=${player?'true':undefined}>
       <header className="top">
         <div className="brand"><svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><circle cx="15" cy="15" r="12" fill="none" stroke="#30343f" strokeWidth="4"/><circle cx="15" cy="15" r="12" fill="none" stroke="#ef233c" strokeWidth="4" strokeLinecap="round" strokeDasharray=${75.4} strokeDashoffset=${75.4*(1-stats.logged/N)} transform="rotate(-90 15 15)"/></svg><span>JEREMY <span className="bar">|</span> TRAINING PROGRAM</span></div>
-        <span className="store"><span className=${'dot'+(store==='cloud'?' on':'')}></span>${store==='cloud'?'Sincronizado':store==='local'?'Guardado local':'Sin guardado'}</span>
+        <span className="store"><span className=${'dot'+(ind[1]?' on':'')}></span>${ind[0]}</span>
       </header>
-      <main id="main">${pages[route]}</main>
+      <main id="main">
+        ${sync.mode==='read'&&html`<p className="note" style=${{marginTop:4}}>Modo seguimiento: ves el progreso de ${st.profile.name||'Jeremy'} en solo lectura${sstat.at?' · actualizado a las '+hhmm(sstat.at):''}.</p>`}
+        ${pages[route]}
+      </main>
     </div>
     <nav className="tabs" aria-label="Navegación principal"><ul>${ROUTES.map(([k,n,ic])=>html`<li key=${k}><a href=${'#'+k} aria-current=${route===k?'page':undefined}><${Icon} n=${ic}/><span>${n}</span></a></li>`)}</ul></nav>
     ${player&&html`<${Player} plan=${prog[player-1]} session=${st.sessions[player]||{}} profile=${st.profile} onSet=${(k,v)=>toggleSet(player,k,v)} onTest=${(k,v)=>setTest(player,k,v)} onExit=${onExit}/>`}

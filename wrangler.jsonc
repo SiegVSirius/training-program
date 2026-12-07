@@ -1,9 +1,18 @@
-// Cloudflare Workers config: serves the static app in docs/ with no server code.
-// docs/ is also the GitHub Pages source folder.
+// Cloudflare Workers config.
+// - docs/ is served as static assets (it is also the GitHub Pages source folder).
+// - /api/* goes to src/worker.js, which stores progress in a SQLite-backed Durable Object (free plan).
+// - Secrets WRITE_KEY and READ_KEY are set in the Cloudflare dashboard, never here.
 {
   "name": "training-program",
+  "main": "src/worker.js",
   "compatibility_date": "2025-06-01",
   "assets": {
-    "directory": "./docs"
-  }
+    "directory": "./docs",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"]
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "PROGRESS", "class_name": "ProgressStore" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ProgressStore"] }]
 }
