@@ -12,13 +12,18 @@ A 19-day home and outdoor training program (7–25 December 2026) as a single-pa
 
 ## Run it
 
-Open `index.html` in a browser, or serve the folder:
+The app is a single file: `docs/index.html`. Open it in a browser, or serve the folder:
 
 ```powershell
-python -m http.server 5178
+python -m http.server 5178 --directory docs
 ```
 
 Then go to http://localhost:5178.
+
+## Deploy
+
+- **Cloudflare Workers:** `wrangler.jsonc` serves `docs/` as static assets. With the repo connected in Cloudflare (Workers Builds), every push to `main` deploys. Manual deploy: `npx wrangler deploy`.
+- **GitHub Pages:** published from the `docs/` folder of `main`.
 
 ## Tech
 

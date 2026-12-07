@@ -1,0 +1,9 @@
+// Cloudflare Workers config: serves the static app in docs/ with no server code.
+// docs/ is also the GitHub Pages source folder.
+{
+  "name": "training-program",
+  "compatibility_date": "2025-06-01",
+  "assets": {
+    "directory": "./docs"
+  }
+}
